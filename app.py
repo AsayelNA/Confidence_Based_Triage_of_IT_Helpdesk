@@ -235,7 +235,7 @@ def move(d):
 
 with st.sidebar:
     if LOGO.exists():
-        st.image(str(LOGO), width=300)
+        st.image(str(LOGO), width=150)
     st.markdown("### 🧭 Process steps")
     st.radio("Step", STEPS, key="step", label_visibility="collapsed")
     st.progress((STEPS.index(st.session_state.step) + 1) / len(STEPS))
