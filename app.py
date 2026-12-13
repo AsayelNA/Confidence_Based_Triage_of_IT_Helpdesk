@@ -104,12 +104,6 @@ def pill(kind, text):
 NAMES = " · ".join(f"{n} ({i})" for n, i in INFO["students"])
 
 # ================= Header =================
-#if LOGO.exists():
-#    b64 = base64.b64encode(LOGO.read_bytes()).decode()
-#    logo_html = f'<img src="data:image/png;base64,{b64}" alt="Effat University">'
-#else:
-#    logo_html = '<div class="wm"><div class="ar">جامعة عفت</div><div class="en">EFFAT UNIVERSITY</div></div>'
-
 logo_html = '<div style="font-size:56px;line-height:1.2">🎫</div>'
 
 md(f'''<div class="top">{logo_html}
@@ -236,11 +230,7 @@ def move(d):
 
 
 with st.sidebar:
-#    if LOGO.exists():
-#        md(f'<img src="data:image/png;base64,{base64.b64encode(LOGO.read_bytes()).decode()}" '
-#           'alt="Effat University" style="width:120px;display:block;margin:0 auto 8px">')
-
-    md('<div style="font-size:44px;text-align:center">🎫</div>')    
+    md('<div style="font-size:44px;text-align:center">🎫</div>')
     st.markdown("### 🧭 Process steps")
     st.radio("Step", STEPS, key="step", label_visibility="collapsed")
     st.progress((STEPS.index(st.session_state.step) + 1) / len(STEPS))
