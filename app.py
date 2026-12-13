@@ -18,6 +18,7 @@ import streamlit as st
 # ================= Project info =================
 INFO = {
     "university": "Effat University",
+    "department": "Computer Science Department",
     "program": "Master of Engineering in Artificial Intelligence",
     "course": "MEAI 501",
     "course_title": "Intelligent Systems Design",
@@ -110,7 +111,7 @@ else:
     logo_html = '<div class="wm"><div class="ar">جامعة عفت</div><div class="en">EFFAT UNIVERSITY</div></div>'
 
 md(f'''<div class="top">{logo_html}
-<div class="dept">{INFO["program"]}<span class="sep">|</span>{INFO["university"]}</div></div>
+<div class="dept">{INFO["department"]}<span class="sep">|</span>{INFO["program"]}<span class="sep">|</span>{INFO["university"]}</div></div>
 <div class="hdr">
 <h1>{TITLE}</h1>
 <p class="sub">{SUBTITLE}</p>
@@ -296,6 +297,11 @@ def page_overview():
              "go to staff by a fixed rule before any model runs.")
     st.subheader("System architecture (Fig. 1)")
     md(flow_html())
+    card("Key findings", "M3 beat the best baseline in macro-F1 (0.680 vs 0.398), so <b>H1 holds</b>. "
+         "The only threshold with ≤ 5% wrong decisions sent 1 of 9,189 test requests to self-service, so "
+         "<b>H2 is rejected</b>. A hand-checked gold set showed the error is the same with hand labels: agents "
+         "answered near-identical requests differently. The security gate blocked no ordinary request but caught "
+         "only 9 of 50 threats.")
     c1, c2 = st.columns(2)
     with c1:
         card("RQ1 / H1", "With labels from the support team's <b>first reply</b>, can the request text tell "
@@ -393,6 +399,25 @@ def page_labels():
     md(f'{pill(lab, name)} <span style="color:{MUT}">{why}</span>')
     md('<p class="note">These are the exact rules used in the study. They were written after reading 100 random '
        'replies and use only action cues, never product or problem words.</p>')
+
+    st.subheader("Gold set: are the rule labels right?")
+    st.caption("200 random test conversations. Each author labelled every first reply on their own, seeing the "
+               "request and reply but not the rule label. Disagreements were settled by discussion.")
+    c = st.columns(3)
+    c[0].metric("Authors agreed", "195 / 200", "97.5%, Cohen's κ = 0.94", delta_color="off")
+    c[1].metric("Rules right", "174 / 196", "88.8% (95% CI 83.6–92.5%)", delta_color="off")
+    c[2].metric("Ambiguous in gold set", "4", "excluded", delta_color="off")
+    md('<table class="t2"><tr><th>Rule label ↓ / Gold label →</th><th>Self-service</th><th>Staff</th>'
+       '<th>Ambiguous</th></tr>'
+       '<tr><td>Self-service</td><td><b>52</b></td><td>14</td><td>3</td></tr>'
+       '<tr><td>Staff</td><td>8</td><td><b>122</b></td><td>1</td></tr></table>'
+       '<p class="note">Rule labels against gold labels (Table V).</p>')
+    card("Where the rules go wrong",
+         "<b>14 called self-service were staff:</b> a link that only hands the case to another Apple team "
+         "(“Reach out to our Apple ID experts here: ⟨url⟩”), or steps that only show where to find a detail the "
+         "agent asks for (“Which iOS version are you running? Go to Settings > General > About”).<br>"
+         "<b>8 called staff were self-service:</b> a help article in words the step cues miss (“We have a "
+         "workaround for this here”), followed by “DM us if you still need help”.")
 
 
 def page_gate():
@@ -504,7 +529,7 @@ def page_threshold():
     md('<p class="note">Real test-set values from the study (Fig. 3a). The error line is shown only where M3 '
        'made at least 50 self-service decisions. The dashed line is the 5% limit of H2.</p>')
 
-    st.subheader("Test requests sent to self-service")
+    st.subheader("Test requests sent to self-service (Table III)")
     md('<table class="t2"><tr><th>τ</th><th>Sent to self-service</th><th>Wrong</th></tr>'
        '<tr><td>0.50</td><td>3,909</td><td>1,785 (46%)</td></tr>'
        '<tr><td>0.70</td><td>1,408</td><td>497 (35%)</td></tr>'
@@ -515,7 +540,7 @@ def page_threshold():
          "M3 is rarely that confident, and even its most confident requests have mixed labels. τ* was chosen "
          "from only 2 calibration decisions, so it decided almost nothing on the test set.")
 
-    st.subheader("The paper's four requests at this τ")
+    st.subheader("The paper's four requests at this τ (Table IV)")
     trs = ""
     for req, lab in ROUTED:
         hits, _ = gate(req)
@@ -564,18 +589,29 @@ def page_results():
     card("Calibration (Fig. 3b)", "M3 overestimates self-service: requests with an average p(x) of 0.92 were "
          "self-service only <b>72%</b> of the time. Recalibrating p(x) would not remove the errors, because it "
          "changes the scores without changing which requests rank highest.")
-    card("Gold set: checking the rule labels by hand",
-         "200 test conversations were labelled by hand (agreement 97.5%, Cohen's κ = 0.94). The rules matched "
-         "the hand labels on <b>174 of 196</b> (88.8%, 95% CI 83.6–92.5%). Against the hand labels, M3 scored "
-         "macro-F1 0.689 (0.716 against rule labels), and 47.5% of its 80 self-service decisions were wrong "
-         "(41.2% against rule labels). Better rule labels would not fix the errors.")
+    st.subheader("Gold set: does correcting the labels help M3?")
+    md('<table class="t2"><tr><th>196 gold-set requests, p(x) ≥ 0.5</th><th>Rule labels</th><th>Gold labels</th></tr>'
+       '<tr><td>M3 macro-F1</td><td>0.716</td><td>0.689</td></tr>'
+       '<tr><td>Wrong of 80 self-service decisions</td><td>41.2%</td><td>47.5%</td></tr></table>')
+    card("Answer: no", "With 80 decisions the difference is within chance, but the error is not lower with hand-checked "
+         "labels. The high self-service error is <b>not</b> an artefact of the labelling rules.")
     card("Why errors stay high: the labels",
          "Requests about the same iOS keyboard bug (the letter “i” replaced by other symbols) were answered "
          "differently:<div class='mono'>Agent A → help link " + pill("self", "self-service") + "</div>"
          "<div class='mono'>Agent B → move to private messages " + pill("staff", "staff") + "</div>"
-         "<p>No model that reads only the request can separate such cases. <b>Future work:</b> labels from "
-         "final resolutions, a trained threat detector, a transformer classifier, and screenshots as "
-         "inputs.</p>")
+         "<p>No model that reads only the request can separate such cases.</p>")
+    card("Limitations",
+         "<b>Data vs a university helpdesk:</b> (1) consumers writing to one company, not staff and students; "
+         "(2) the staff label often records a move to private messages, which a private ticket does not need; "
+         "(3) Apple agents cannot act on a device from a tweet, while technicians can; (4) tweets have no "
+         "screenshots or system details.<br><b>Method:</b> labels record the first reply, not the final "
+         "resolution; the gold set is small (CI about 9 points wide); the gate matches fixed words; the audit "
+         "messages were generated by a language model.")
+    card("Future work",
+         "Train on labels from final resolutions, such as closed helpdesk tickets. Test on real institutional "
+         "tickets in Arabic and English. Replace the word-based gate with a trained threat detector. Compare "
+         "M3 with a fine-tuned transformer. Test whether ticket screenshots, read by an image model, improve "
+         "the decision.")
 
 
 def page_live():
@@ -635,7 +671,7 @@ c1.button("← Previous", on_click=move, args=(-1,), width="stretch")
 c2.button("Next →", on_click=move, args=(1,), width="stretch", type="primary")
 
 md(f'''<div class="ftr">
-<div><b>{INFO["program"]}</b> · {INFO["university"]}</div>
+<div><b>{INFO["university"]}</b> · {INFO["department"]} · {INFO["program"]}</div>
 <div>{INFO["course"]}: {INFO["course_title"]} · Instructor: {INFO["instructor"]}</div>
 <div>{NAMES}</div>
 </div>''')
