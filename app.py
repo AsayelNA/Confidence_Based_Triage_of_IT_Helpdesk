@@ -235,7 +235,8 @@ def move(d):
 
 with st.sidebar:
     if LOGO.exists():
-        st.image(str(LOGO), width=150)
+        md(f'<img src="data:image/png;base64,{base64.b64encode(LOGO.read_bytes()).decode()}" '
+           'alt="Effat University" style="width:120px;display:block;margin:0 auto 8px">')
     st.markdown("### 🧭 Process steps")
     st.radio("Step", STEPS, key="step", label_visibility="collapsed")
     st.progress((STEPS.index(st.session_state.step) + 1) / len(STEPS))
