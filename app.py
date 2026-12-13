@@ -3,7 +3,9 @@
 
 
 import base64
+import gzip
 import html as H
+import json
 import re
 import time
 from pathlib import Path
@@ -16,9 +18,7 @@ import streamlit as st
 # ================= Project info =================
 INFO = {
     "university": "Effat University",
-    "location": "Jeddah, Saudi Arabia",
-    "department": "Department of Electrical and Computer Engineering",
-    "program": "Artificial Intelligence Engineering",
+    "program": "Master of Engineering in Artificial Intelligence",
     "course": "MEAI 501",
     "course_title": "Intelligent Systems Design",
     "instructor": "Dr. Malak Abdullah",
@@ -26,9 +26,13 @@ INFO = {
 }
 NAVY, NAVY2, GOLD, GOLD2 = "#0B2A4A", "#17406B", "#C9A24B", "#E2C77F"
 SELF, STAFF, BAD, MUT = "#2E8B57", "#D9822B", "#C0392B", "#5B6B80"
-LOGO = Path(__file__).with_name("effat-logo.png")
+HERE = Path(__file__).parent
+LOGO = HERE / "effat-logo.png"
+TITLE = "Confidence-Based Triage of IT Support Requests Using First-Reply Labels"
+SUBTITLE = "A Selective Prediction Approach"
+TAU_STAR = 0.96
 
-st.set_page_config(page_title="Confidence-Based Triage — Effat University",
+st.set_page_config(page_title="Confidence-Based Triage of IT Support Requests",
                    page_icon="🎫", layout="wide")
 
 st.markdown("""<style>
@@ -106,10 +110,10 @@ else:
     logo_html = '<div class="wm"><div class="ar">جامعة عفت</div><div class="en">EFFAT UNIVERSITY</div></div>'
 
 md(f'''<div class="top">{logo_html}
-<div class="dept">{INFO["department"]}<span class="sep">|</span>{INFO["program"]}<span class="sep">|</span>{INFO["location"]}</div></div>
+<div class="dept">{INFO["program"]}<span class="sep">|</span>{INFO["university"]}</div></div>
 <div class="hdr">
-<h1>Learning from Ticket Resolutions</h1>
-<p class="sub">Confidence-Based Triage to Reduce IT Helpdesk Workload</p>
+<h1>{TITLE}</h1>
+<p class="sub">{SUBTITLE}</p>
 <div class="meta"><div><b>Course:</b> {INFO["course"]}: {INFO["course_title"]}</div><div><b>Instructor:</b> {INFO["instructor"]}</div><div>{NAMES}</div></div>
 </div>''')
 
@@ -144,83 +148,76 @@ def show_tokens(t):
     return s
 
 
-# ================= Labelling (simplified) =================
+# ================= Labelling (rules from the study) =================
+STEP_CUES = r"\b(?:try|tap|go to|restart|update to|turn (?:it )?(?:off|on)|follow (?:these|the) steps|here'?s how|this article|these steps)\b"
+DM_CUES = r"\b(?:dm|direct message|private message|send us a dm|meet us in dm|join us in dm|reach out in dm)\b"
+DETAIL_CUES = r"\b(?:which|what) (?:version|model|device)\b|\bwhat version\b|\blet us know (?:which|what|more)\b|\bmore details\b|\bserial number\b"
+LINK_CUE = r"https?://\S+"
+
+
 def label_reply(r):
     t = r.lower()
-    s = bool(re.search(r"https?://|<url>|support\.apple\.com", t)) or \
-        bool(re.search(r"\b(go to|tap|open|try|settings|steps?|restart|reset)\b", t))
-    stf = bool(re.search(r"\b(dm|direct message|private message|send us a message|serial number|"
-                         r"which (device|version|model)|what version)\b", t))
-    if s:
-        return "self", ("Gives steps/link first, then offers more help → guidance comes first" if stf
-                        else "Gives steps or a help link the customer can follow alone")
-    if stf:
-        return "staff", "Moves the case to private messages or asks for details without a fix"
-    return "amb", "Neither steps nor a hand-off → excluded from the dataset"
+    if re.search(STEP_CUES, t):
+        return "self", "Step 1: the reply gives steps, so guidance comes first"
+    if re.search(DM_CUES, t) or re.search(DETAIL_CUES, t):
+        return "staff", "Step 2: the reply moves to private messages or asks for details"
+    if re.search(LINK_CUE, r):
+        return "self", "Step 3: the reply gives only a link"
+    return "amb", "Step 4: none of the above, so the conversation is removed"
 
 
-# ================= Policy gate (approximation) =================
-GATE = [("Hacked account", r"\bhack(ed|er|ing)?\b"), ("Phishing", r"\bphish(ing|ed)?\b"),
-        ("Unauthorized purchase", r"\bunauthori[sz]ed\b"), ("Malware", r"\bmalware\b"),
-        ("Password in message", r"\bpassword\s*:\s*\S+")]
+# ================= Policy gate (rules from the study) =================
+GATE = [
+    ("Hacked", r"\bhack(?:ed|er|ers)\b|\bcompromised\b|\b(?:been|was|got) taken over\b|\bsomeone (?:else )?(?:logged|accessed|is using|has access|changed|stole)\b|\bstolen (?:account|apple id|card)\b|\bidentity theft\b"),
+    ("Phishing", r"\bphish(?:ing|y)?\b|\bscam(?:mer|mers|s)?\b|\bfake (?:apple|login|page|site|website|email|e-mail|text|message|support|call)\b|\bspoof(?:ed|ing)?\b"),
+    ("Unauthorized", r"\bunauthori[sz]ed (?:access|login|sign-?in|use|charges?|purchases?|transactions?)\b|\b(?:charges?|purchases?) (?:i|that i) did(?:n't|n\u2019t| not) (?:make|buy|authori[sz]e)\b"),
+    ("Suspicious", r"\bsuspicious (?:login|sign-?in|activity|email|e-mail|text|message|link|attachment|call)\b|\b(?:unknown|unrecogni[sz]ed|strange) (?:sign-?in|login|device|location|ip)\b"),
+    ("Malware", r"\bmalware\b|\bransomware\b|\bspyware\b|\bkeylogger\b|\bvirus(?:es)?\b"),
+    ("Exposed password", r"\bpass(?:word|code)\s*[:=]\s*\S+"),
+]
 
 
 def gate(text):
-    hits = [n for n, p in GATE if re.search(p, text, re.I)]
-    out = H.escape(text)
+    t = text.lower()
+    hits = [n for n, p in GATE if re.search(p, t)]
+    out = H.escape(t)
     for _, p in GATE:
-        out = re.sub(p, lambda m: f"<mark>{m.group(0)}</mark>", out, flags=re.I)
+        out = re.sub(p, lambda m: f"<mark>{m.group(0)}</mark>", out)
     return hits, out
 
 
-# ================= Classifier =================
-W = {"how": .4, "how do": .9, "do i": .6, "how to": .8, "turn off": .7, "settings": .6, "update": .5,
-     "ios": .3, "keyboard": .4, "battery": .3, "bug": .3, "change": .3, "is there": .4,
-     "account": -1.1, "charged": -1.4, "refund": -1.4, "broken": -.9, "repair": -.9, "replace": -.8,
-     "cracked": -1, "warranty": -.9, "billing": -1.1, "apple id": -.6, "order": -.8, "store": -.4,
-     "dm": -.3, "help": -.2}
-BIAS = -0.65
-
-
-def demo_score(clean):
-    tk = re.sub(r"[^a-z0-9<>' ]", " ", clean).split()
-    feats = []
-    for i, w in enumerate(tk):
-        if w in W:
-            feats.append((w, W[w]))
-        if i < len(tk) - 1 and f"{w} {tk[i + 1]}" in W:
-            feats.append((f"{w} {tk[i + 1]}", W[f"{w} {tk[i + 1]}"]))
-    z = BIAS + sum(v for _, v in feats)
-    return float(1 / (1 + np.exp(-z))), feats
+# ================= Classifier: the trained M3 =================
+TOKEN = re.compile(r"(?u)\b\w\w+\b")
 
 
 @st.cache_resource
-def load_model(path):
-    if not Path(path).exists():
-        return None
-    import joblib
-    return joblib.load(path)
+def load_m3():
+    with gzip.open(HERE / "m3_model.json.gz", "rt") as f:
+        m = json.load(f)
+    return {"b": m["intercept"], "idx": {t: i for i, t in enumerate(m["terms"])},
+            "terms": m["terms"], "idf": np.array(m["idf"]), "coef": np.array(m["coef"])}
 
 
-def self_index(model):
-    cls = list(model.classes_)
-    for c in ("self-service", "self_service", "self", 1, True):
-        if c in cls:
-            return cls.index(c)
-    return len(cls) - 1
+M3 = load_m3()
 
 
-def explain_real(model, clean):
-    try:
-        steps = list(model.named_steps.values())
-        vec, clf = steps[0], steps[-1]
-        X = vec.transform([clean])
-        names, coef = vec.get_feature_names_out(), clf.coef_[0]
-        sign = 1 if self_index(model) == 1 else -1
-        out = [(names[i], round(float(sign * X[0, i] * coef[i]), 3)) for i in X.nonzero()[1]]
-        return sorted(out, key=lambda x: -abs(x[1]))[:12]
-    except Exception:
-        return []
+def m3_score(clean):
+    """Same as the trained TF-IDF (word + word-pair) and logistic regression pipeline."""
+    w = TOKEN.findall(clean.lower())
+    counts = {}
+    for g in w + [f"{a} {b}" for a, b in zip(w, w[1:])]:
+        if g in M3["idx"]:
+            k = M3["idx"][g]
+            counts[k] = counts.get(k, 0) + 1
+    if not counts:
+        return float(1 / (1 + np.exp(-M3["b"]))), []
+    ks = np.array(list(counts))
+    v = np.array([counts[k] for k in ks], float) * M3["idf"][ks]
+    v /= np.linalg.norm(v)
+    contrib = v * M3["coef"][ks]
+    p = float(1 / (1 + np.exp(-(M3["b"] + contrib.sum()))))
+    feats = sorted(((M3["terms"][k], round(float(c), 2)) for k, c in zip(ks, contrib)), key=lambda x: -abs(x[1]))
+    return p, feats[:12]
 
 
 # ================= Sidebar =================
@@ -237,29 +234,30 @@ def move(d):
 
 with st.sidebar:
     if LOGO.exists():
-        st.image(str(LOGO), use_container_width=True)
+        st.image(str(LOGO), width="stretch")
     st.markdown("### 🧭 Process steps")
     st.radio("Step", STEPS, key="step", label_visibility="collapsed")
     st.progress((STEPS.index(st.session_state.step) + 1) / len(STEPS))
     st.divider()
-    st.markdown("### ⚙️ Model")
-    model_path = st.text_input("Trained M3 pipeline (optional)", "m3_pipeline.joblib")
-    MODEL = load_model(model_path)
-    if MODEL is None:
-        st.info("Using illustrative word weights, not the trained model.")
-    else:
-        st.success("Trained M3 loaded ✅")
+    st.caption("p(x) comes from the trained M3 (our logistic regression model).")
     st.divider()
     st.caption(f"{INFO['course']}: {INFO['course_title']}  \n{INFO['instructor']}")
 
 
 def score(text):
     clean = preprocess(text)["clean"]
-    if MODEL is None:
-        p, feats = demo_score(clean)
-        return p, feats, clean, "illustrative weights"
-    p = float(MODEL.predict_proba([clean])[0][self_index(MODEL)])
-    return p, explain_real(MODEL, clean), clean, "trained M3"
+    p, feats = m3_score(clean)
+    return p, feats, clean, "trained M3"
+
+
+# Four test requests followed through the system in the paper
+ROUTED = [
+    ("received a scam email but didn’t click the link - what do i need to do now?", "not classified (gate)"),
+    ("my phone is becoming really slow at processing anything pls help @AppleSupport", "staff"),
+    ("if i don’t have my apple tv remote how am i suppose to put the access code from my phone onto the apple tv",
+     "self-service"),
+    ("i want to be able to easily turn off wifi and bluetooth", "staff"),
+]
 
 
 def flow_html(active=None, kind="on"):
@@ -300,15 +298,17 @@ def page_overview():
     md(flow_html())
     c1, c2 = st.columns(2)
     with c1:
-        card("RQ1 / H1", "Can request text tell whether staff action is needed? M3 must beat three simple "
-             "baselines by <b>≥ 0.05 macro-F1</b> on the test set.")
+        card("RQ1 / H1", "With labels from the support team's <b>first reply</b>, can the request text tell "
+             "whether staff are needed? M3 (our logistic regression model) must beat three simple baselines by "
+             "<b>≥ 0.05 macro-F1</b> on the test set.")
     with c2:
-        card("RQ2 / H2", "At τ chosen on the calibration set, handle <b>≥ 50%</b> of self-serviceable "
-             "requests with <b>≤ 5%</b> of self-service decisions wrong.")
+        card("RQ2 / H2", "Deciding only confident requests, can M3 take work off staff? At τ chosen on the "
+             "calibration set, handle <b>≥ 50%</b> of self-serviceable requests with <b>≤ 5%</b> of "
+             "self-service decisions wrong.")
 
 
 def page_data():
-    st.header("Step 1 — Dataset")
+    st.header("Step 1: Dataset")
     st.caption("Customer Support on Twitter (Thought Vector, Kaggle, CC BY-NC-SA 4.0) → Apple support "
                "conversations, loaded from the TNE-AI version on Hugging Face.")
     c = st.columns(4)
@@ -329,7 +329,7 @@ def page_data():
         tooltip=["Step", alt.Tooltip("Conversations:Q", format=",")])
     labels = bars.mark_text(align="left", dx=4).encode(
         text=alt.Text("Conversations:Q", format=","), color=alt.value(NAVY))
-    st.altair_chart((bars + labels).properties(height=280), use_container_width=True)
+    st.altair_chart((bars + labels).properties(height=280), width="stretch")
 
     st.subheader("Labels and splits")
     st.caption("Self-service vs staff (always predicting staff would be right 65.5% of the time)")
@@ -342,7 +342,7 @@ def page_data():
 
 
 def page_preprocess():
-    st.header("Step 2 — Preprocessing")
+    st.header("Step 2: Preprocessing")
     st.caption("Each raw conversation becomes one clean request. Each line counts as a separate tweet.")
     raw = example_input({
         "Split tweets + link": "@AppleSupport my iPhone keyboard keeps replacing i with A [?] 😡\n"
@@ -354,54 +354,55 @@ def page_preprocess():
     for name, t, note in r["steps"]:
         md(f'<div class="steprow"><b>{name}</b>{"<br><small>" + note + "</small>" if note else ""}'
            f'<div class="mono">{show_tokens(t)}</div></div>')
-    md(f'<div class="steprow"><b>4. Length ≥ 3 words</b> — {r["words"]} words '
+    md(f'<div class="steprow"><b>4. Length ≥ 3 words</b>: {r["words"]} words '
        f'{"✅ kept" if r["len_ok"] else "❌ removed"}</div>')
-    md(f'<div class="steprow"><b>5. Language</b> — {"English ✅ kept" if r["en"] else "Non-English ❌ removed"} '
+    md(f'<div class="steprow"><b>5. Language</b>: {"English ✅ kept" if r["en"] else "Non-English ❌ removed"} '
        f'<small>(the study used automatic language detection)</small></div>')
     st.subheader("Remaining steps")
-    for s in ["<b>6. Duplicates</b> — identical requests kept once",
-              "<b>7. Policy gate</b> — requests suggesting a security threat removed and counted (519)",
-              "<b>8. Labelling</b> — ambiguous conversations removed (10,433)",
-              "<b>9. Near-duplicates</b> — TF-IDF cosine similarity ≥ 0.9 grouped together",
-              "<b>10. Splitting</b> — 70 / 15 / 15, groups never split",
-              "<b>11. Features</b> — TF-IDF word and word-pair scores, learned from training only"]:
+    for s in ["<b>6. Duplicates</b>: identical requests kept once",
+              "<b>7. Policy gate</b>: requests suggesting a security threat removed and counted (519)",
+              "<b>8. Labelling</b>: ambiguous conversations removed (10,433)",
+              "<b>9. Near-duplicates</b>: TF-IDF cosine similarity ≥ 0.9 grouped together",
+              "<b>10. Splitting</b>: 70 / 15 / 15, groups never split",
+              "<b>11. Features</b>: TF-IDF word and word-pair scores, learned from training only"]:
         md(f'<div class="steprow">{s}</div>')
 
 
 def page_labels():
-    st.header("Step 3 — Labelling from the first reply")
+    st.header("Step 3: Labelling from the first reply")
     st.caption("The label comes from what the support team's first reply did, not from what the request "
-               "was about. The reply creates the label and is never a model input.")
-    c = st.columns(3)
-    with c[0]:
-        card(pill("self", "self-service"), "Reply gives steps or a help link. Steps + “message us if you need "
-             "more help” still count, because the guidance comes first.")
-    with c[1]:
-        card(pill("staff", "staff"), "Reply moves the customer to private messages, or asks for account or "
-             "device details without a fix.")
-    with c[2]:
-        card(pill("amb", "ambiguous"), "Reply does neither, so it is excluded (14.6% of conversations).")
+               "was about. The reply creates the label and is never a model input. The rules check the reply "
+               "in four steps; the first step that matches decides.")
+    for s_ in ["<b>1.</b> Gives steps (try, tap, go to, restart, turn off …) → " + pill("self", "self-service"),
+               "<b>2.</b> Moves to private messages (DM) or asks for details (which version, serial number …) → "
+               + pill("staff", "staff"),
+               "<b>3.</b> Gives only a link → " + pill("self", "self-service"),
+               "<b>4.</b> None of these → " + pill("amb", "ambiguous") + " removed (10,433 conversations)"]:
+        md(f'<div class="steprow">{s_}</div>')
     st.subheader("Try it: label a support reply")
     reply = example_input({
-        "Steps + link": "Let's fix that. Go to Settings > General > Keyboard and turn off Predictive. "
-                        "More here: https://support.apple.com/HT201234",
+        "Steps": "Let's take a look. Go to Settings > General > Keyboard and turn off Predictive.",
         "Move to DM": "We'd like to look into this with you. Send us a DM and we'll continue there.",
-        "Steps + DM": "Try restarting your iPhone first. If it still happens, DM us and we'll help further.",
+        "Steps + DM": "Try restarting your iPhone first. If it still happens, send us a DM.",
+        "Asks for details": "We can help. Which model and iOS version are you using?",
+        "Link only": "More information here: https://support.apple.com/HT201234",
         "Ambiguous": "Thanks for reaching out! We're happy to hear that.",
     }, "lb", "Support team's first reply")
     lab, why = label_reply(reply)
     name = {"self": "self-service", "staff": "staff", "amb": "ambiguous"}[lab]
-    md(f'{pill(lab, name)} <span style="color:{MUT}">— {why}</span>')
-    md('<p class="note">Simplified version of the labelling rules, for demonstration. In the study, rules were '
-       'written after reading 100 random replies and use only action cues, never product or problem words.</p>')
+    md(f'{pill(lab, name)} <span style="color:{MUT}">{why}</span>')
+    md('<p class="note">These are the exact rules used in the study. They were written after reading 100 random '
+       'replies and use only action cues, never product or problem words.</p>')
 
 
 def page_gate():
-    st.header("Step 4 — Stage 1: Policy gate")
+    st.header("Step 4: Stage 1: Policy gate")
     st.caption("A fixed rule sends suspected security threats straight to staff, so this protection does not "
-               "depend on the model's confidence. Ordinary access problems, such as a forgotten password, "
-               "pass to the classifier.")
+               "depend on the model's confidence. It checks six groups of words: hacked, phishing, unauthorized, "
+               "suspicious, malware, and an exposed password. Ordinary access problems, such as a forgotten "
+               "password, pass to the classifier.")
     text = example_input({
+        "Scam email (paper example)": ROUTED[0][0],
         "Hacked": "my apple id got hacked and someone changed my email",
         "Password with colon": "cant log in, my password: Apple123 doesnt work",
         "Forgotten password (ordinary)": "i forgot my password and cant sign in to icloud",
@@ -412,7 +413,7 @@ def page_gate():
     hits, marked = gate(text)
     md(f'<div class="mono">{marked}</div>')
     md(f'<p>{pill("bad", "🚨 Threat → IT staff") + " matched: " + ", ".join(hits) if hits else pill("self", "✅ Passes to classifier")}</p>')
-    md('<p class="note">Gate patterns here approximate the rules described in the paper.</p>')
+    md('<p class="note">These are the exact gate patterns used in the study.</p>')
     c = st.columns(3)
     c[0].metric("Requests removed", "519", "0.7% of 72,107", delta_color="off")
     c[1].metric("Audit threats caught", "9 / 50", "18%", delta_color="inverse")
@@ -425,7 +426,7 @@ def page_gate():
 
 
 def page_classifier():
-    st.header("Step 5 — Stage 2: Classifier")
+    st.header("Step 5: Stage 2: Classifier")
     st.caption("Four models read the customer's request. Only M3 produces a probability p(x), so only M3 is "
                "used with the threshold.")
     c = st.columns(4)
@@ -441,15 +442,16 @@ def page_classifier():
              "Tuned by 5-fold CV; class weights in training only.")
     st.subheader("Try it: how the models read a request")
     text = example_input({
-        "iOS settings": "how do i turn off auto update on ios 11 in settings",
+        "Apple TV remote (paper)": ROUTED[2][0],
+        "Wi-Fi and Bluetooth (paper)": ROUTED[3][0],
+        "Slow phone (paper)": ROUTED[1][0],
         "Refund": "i was charged twice for icloud storage and need a refund",
-        "Cracked screen": "my screen is cracked can you repair it under warranty",
         "Keyboard bug": "my keyboard keeps replacing i with a symbol",
     }, "cl", "Request", single=True)
     p, feats, clean, src = score(text)
     chips = "".join(f'<span class="chip {"pos" if v > 0 else "neg"}">{H.escape(str(f))} {v:+.2f}</span>'
                     for f, v in feats) or \
-        '<span class="note">No known words: the bias dominates, so the request leans to staff (the majority)</span>'
+        '<span class="note">No known words: only the intercept is used</span>'
     md(f"<div>{chips}</div>")
     st.progress(min(max(p, 0.0), 1.0), text=f"p(x) = {p:.3f}  ({src})")
     m1 = "staff" if re.search(r"\b(account|charged|refund|broken|replace|repair)\b", clean) else "self-service"
@@ -458,25 +460,21 @@ def page_classifier():
     md('<table class="t2"><tr><th>M0 Majority</th><th>M1 Keyword</th><th>M2 Product</th><th>M3 at p(x) ≥ 0.5</th></tr>'
        f'<tr><td>{pill("staff", "staff")}</td><td>{pill(k(m1), m1)}</td><td>{pill("staff", "staff")}</td>'
        f'<td>{pill(k(m3), m3)}</td></tr></table>')
-    md('<p class="note">🟢 pushes toward self-service · 🟠 pushes toward staff. M2 always gives staff because staff '
-       'was the most common outcome for every product in training. '
-       + ("Word weights are illustrative, not the trained coefficients." if MODEL is None else
-          "Contributions = TF-IDF score × trained coefficient.") + '</p>')
+    md('<p class="note">🟢 pushes toward self-service · 🟠 pushes toward staff (the 12 largest shown). '
+       'Contribution = TF-IDF score × trained coefficient. M2 always gives staff because staff was the most '
+       'common outcome for every product in training.</p>')
 
 
-def cov_s(t):
-    return max(0.0, 0.68 * max(0.0, (0.965 - t) / 0.465) ** 1.7)
+@st.cache_data
+def tau_curve():
+    return pd.read_csv(HERE / "tau_curve.csv")
 
 
-def risk_s(t):
-    return None if t > 0.9 else 0.457 - (0.457 - 0.25) * ((t - 0.5) / 0.4) ** 0.8
-
-
-def rc_chart(df, tau, ymax=0.7):
+def rc_chart(df, tau):
     dom = ["Self-serviceable handled (coverage)", "Wrong self-service decisions R(τ)"]
     lines = alt.Chart(df).mark_line(strokeWidth=3).encode(
         x=alt.X("tau:Q", title="Confidence threshold τ", scale=alt.Scale(domain=[0.5, 0.99])),
-        y=alt.Y("share:Q", title="Share of requests", scale=alt.Scale(domain=[0, ymax]), axis=alt.Axis(format="%")),
+        y=alt.Y("share:Q", title="Share", scale=alt.Scale(domain=[0, 0.7]), axis=alt.Axis(format="%")),
         color=alt.Color("series:N", title=None, scale=alt.Scale(domain=dom, range=[SELF, STAFF]),
                         legend=alt.Legend(orient="bottom")))
     limit = alt.Chart(pd.DataFrame({"y": [0.05]})).mark_rule(color=BAD, strokeDash=[6, 4]).encode(y="y:Q")
@@ -485,76 +483,60 @@ def rc_chart(df, tau, ymax=0.7):
 
 
 def page_threshold():
-    st.header("Step 6 — Stage 3: Selective decision")
+    st.header("Step 6: Stage 3: Selective decision")
     st.caption("If p(x) ≥ τ the requester receives self-service guidance; otherwise the request goes to staff. "
                "τ* is the lowest τ (0.50–0.99) with R(τ) ≤ 5% on the calibration set, then applied unchanged "
                "to the test set.")
+    d = tau_curve()
     tau = st.slider("Threshold τ", 0.50, 0.99, 0.50, 0.01)
     rows = []
-    for t in np.round(np.arange(0.50, 0.9901, 0.005), 3):
-        rows.append({"tau": t, "share": cov_s(t), "series": "Self-serviceable handled (coverage)"})
-        r = risk_s(t)
-        if r is not None:
-            rows.append({"tau": t, "share": r, "series": "Wrong self-service decisions R(τ)"})
-    st.altair_chart(rc_chart(pd.DataFrame(rows), tau), use_container_width=True)
-    c = st.columns(2)
-    c[0].metric("Self-serviceable handled ≈", f"{cov_s(tau):.1%}")
-    r = risk_s(tau)
-    c[1].metric("Wrong decisions R ≈", "n/a (< 50 decisions)" if r is None else f"{r:.1%}")
-    md('<p class="note">Schematic curve anchored to reported values: self-service recall 0.68 and R = 45.7% at '
-       'τ = 0.50 (test); R ≥ 23% at every τ with ≥ 50 decisions (calibration); coverage 0.03% at τ* = 0.96 '
-       '(test). Not the actual Fig. 3a.</p>')
+    for r in d.itertuples():
+        rows.append({"tau": r.tau, "share": r.handled_test, "series": "Self-serviceable handled (coverage)"})
+        if r.n_test >= 50:
+            rows.append({"tau": r.tau, "share": r.wrong_test, "series": "Wrong self-service decisions R(τ)"})
+    st.altair_chart(rc_chart(pd.DataFrame(rows), tau), width="stretch")
+    r = d.iloc[(d["tau"] - tau).abs().argmin()]
+    n, wrong = int(r.n_test), int(round(r.wrong_test * r.n_test))
+    c = st.columns(3)
+    c[0].metric("Sent to self-service", f"{n:,}", f"of 9,189 test requests", delta_color="off")
+    c[1].metric("Self-serviceable handled", f"{r.handled_test:.2%}", "of 3,112", delta_color="off")
+    c[2].metric("Wrong decisions R(τ)", f"{wrong:,} ({r.wrong_test:.0%})" if n else "none decided")
+    md('<p class="note">Real test-set values from the study (Fig. 3a). The error line is shown only where M3 '
+       'made at least 50 self-service decisions. The dashed line is the 5% limit of H2.</p>')
 
-    st.subheader("Sample requests at this τ")
-    samples = ["how do i turn off auto update on ios 11 in settings", "how to change keyboard settings on iphone",
-               "is there a battery bug in the new update", "my apple id account is locked",
-               "i was charged twice and need a refund"]
+    st.subheader("Test requests sent to self-service")
+    md('<table class="t2"><tr><th>τ</th><th>Sent to self-service</th><th>Wrong</th></tr>'
+       '<tr><td>0.50</td><td>3,909</td><td>1,785 (46%)</td></tr>'
+       '<tr><td>0.70</td><td>1,408</td><td>497 (35%)</td></tr>'
+       '<tr><td>0.90</td><td>54</td><td>15 (28%)</td></tr>'
+       '<tr class="hl"><td>0.96 (τ*)</td><td>1</td><td>0</td></tr></table>'
+       '<p class="note">All other test requests (out of 9,189) go to staff.</p>')
+    card("Why only one request passed at τ* = 0.96",
+         "M3 is rarely that confident, and even its most confident requests have mixed labels. τ* was chosen "
+         "from only 2 calibration decisions, so it decided almost nothing on the test set.")
+
+    st.subheader("The paper's four requests at this τ")
     trs = ""
-    for s in samples:
-        p = score(s)[0]
+    for req, lab in ROUTED:
+        hits, _ = gate(req)
+        if hits:
+            trs += (f'<tr><td style="text-align:left">{H.escape(req)}</td><td>stopped</td><td>–</td>'
+                    f'<td>{pill("staff", "staff")}</td><td>{lab}</td></tr>')
+            continue
+        p = score(req)[0]
         dec = pill("self", "self-service") if p >= tau else pill("staff", "staff")
-        trs += f'<tr><td style="text-align:left">{s}</td><td>{p:.2f}</td><td>{dec}</td></tr>'
-    md(f'<table class="t2"><tr><th style="text-align:left">Request</th><th>p(x)</th><th>Decision</th></tr>{trs}</table>')
-
-    c = st.columns(2)
-    c[0].metric("τ*", "0.96", "chosen from only 2 calibration decisions", delta_color="off")
-    c[1].metric("Test coverage at τ*", "0.03%", "1 decision / 3,112 self-serviceable", delta_color="off")
-
-    with st.expander("📈 Compute the real curve from your calibration predictions"):
-        st.write("Upload a CSV with columns `p` (probability of self-service) and `label` (1 = self-service, 0 = staff).")
-        up = st.file_uploader("Predictions CSV", type="csv", key="rc_up")
-        limit = st.select_slider("Error limit", [0.02, 0.05, 0.10], value=0.05, format_func=lambda v: f"{v:.0%}")
-        min_n = st.number_input("Minimum self-service decisions (1 = rule used in the paper)", 1, 1000, 1)
-        if up:
-            d = pd.read_csv(up)
-            p, y = d["p"].to_numpy(float), d["label"].to_numpy(int)
-            res, rows = [], []
-            for t in np.round(np.arange(0.50, 1.00, 0.01), 2):
-                A = p >= t
-                n = int(A.sum())
-                cov = (A & (y == 1)).sum() / max((y == 1).sum(), 1)
-                risk = (A & (y == 0)).sum() / n if n else np.nan
-                res.append({"τ": t, "decisions": n, "coverage": cov, "R": risk})
-                rows.append({"tau": t, "share": cov, "series": "Self-serviceable handled (coverage)"})
-                if n >= 50:
-                    rows.append({"tau": t, "share": risk, "series": "Wrong self-service decisions R(τ)"})
-            res = pd.DataFrame(res)
-            ok = res[(res["R"] <= limit) & (res["decisions"] >= min_n)]
-            t_star = float(ok.iloc[0]["τ"]) if not ok.empty else 0.99
-            if ok.empty:
-                st.error(f"No τ reaches R ≤ {limit:.0%} with at least {min_n} decisions.")
-            else:
-                b = ok.iloc[0]
-                st.success(f"τ* = {b['τ']:.2f} — coverage {b['coverage']:.2%} — R = {b['R']:.1%} "
-                           f"from {int(b['decisions'])} decision(s)")
-            st.altair_chart(rc_chart(pd.DataFrame(rows), t_star, 1.0), use_container_width=True)
-            st.caption("The error line is shown only where M3 made at least 50 self-service decisions, as in Fig. 3a.")
-            st.dataframe(res, hide_index=True, use_container_width=True)
+        trs += (f'<tr><td style="text-align:left">{H.escape(req)}</td><td>passed</td><td>{p:.3f}</td>'
+                f'<td>{dec}</td><td>{lab}</td></tr>')
+    md('<table class="t2"><tr><th style="text-align:left">Request</th><th>Gate</th><th>p(x)</th>'
+       f'<th>Route</th><th>First-reply label</th></tr>{trs}</table>')
+    md('<p class="note">The Wi-Fi request is a classification error: at 0.5, M3 calls it self-service, but the '
+       'agent asked which device the customer used; τ* still routes it to staff. The Apple TV reply was a link '
+       'to another support team, which the rules count as self-service.</p>')
 
 
 def page_results():
-    st.header("Step 7 — Results (test set)")
-    st.subheader("Table II — RQ1 (p(x) ≥ 0.5 for M3)")
+    st.header("Step 7: Results (test set)")
+    st.subheader("Table II: RQ1 (p(x) ≥ 0.5 for M3)")
     md('<table class="t2"><tr><th rowspan="2">Model</th><th colspan="2">Self-service</th><th colspan="2">Staff</th>'
        '<th rowspan="2">Macro-F1</th></tr><tr><th>P</th><th>R</th><th>P</th><th>R</th></tr>'
        '<tr><td>M0 Majority</td><td>–</td><td>0.00</td><td>0.66</td><td>1.00</td><td>0.40</td></tr>'
@@ -568,7 +550,7 @@ def page_results():
         x=alt.X("Macro-F1:Q", scale=alt.Scale(domain=[0, 1])), y=alt.Y("Model:N", sort=None, title=None),
         color=alt.condition(alt.datum.Model == "M3 Proposed", alt.value(GOLD), alt.value(NAVY)))
     txt = bars.mark_text(align="left", dx=4).encode(text=alt.Text("Macro-F1:Q", format=".2f"), color=alt.value(NAVY))
-    st.altair_chart((bars + txt).properties(height=180), use_container_width=True)
+    st.altair_chart((bars + txt).properties(height=180), width="stretch")
 
     c1, c2 = st.columns(2)
     with c1:
@@ -577,30 +559,36 @@ def page_results():
            'With ambiguous labelled staff: +0.259 (95% CI 0.248–0.269).</div>')
     with c2:
         md('<div class="hyp no"><h4>❌ H2 rejected</h4>R = 45.7% at τ = 0.50 (test); R ≥ 23% at every τ with '
-           '≥ 50 decisions (calibration). τ* = 0.96 gave 1 test decision (0.03% coverage), too few for a CI. '
-           'Same result at 2% and 10% limits.</div>')
+           '≥ 50 decisions (calibration). τ* = 0.96 sent 1 of 9,189 test requests to self-service (0.03% '
+           'coverage), too few for a CI. Same result at 2% and 10% limits.</div>')
     card("Calibration (Fig. 3b)", "M3 overestimates self-service: requests with an average p(x) of 0.92 were "
          "self-service only <b>72%</b> of the time. Recalibrating p(x) would not remove the errors, because it "
          "changes the scores without changing which requests rank highest.")
+    card("Gold set: checking the rule labels by hand",
+         "200 test conversations were labelled by hand (agreement 97.5%, Cohen's κ = 0.94). The rules matched "
+         "the hand labels on <b>174 of 196</b> (88.8%, 95% CI 83.6–92.5%). Against the hand labels, M3 scored "
+         "macro-F1 0.689 (0.716 against rule labels), and 47.5% of its 80 self-service decisions were wrong "
+         "(41.2% against rule labels). Better rule labels would not fix the errors.")
     card("Why errors stay high: the labels",
          "Requests about the same iOS keyboard bug (the letter “i” replaced by other symbols) were answered "
          "differently:<div class='mono'>Agent A → help link " + pill("self", "self-service") + "</div>"
          "<div class='mono'>Agent B → move to private messages " + pill("staff", "staff") + "</div>"
          "<p>No model that reads only the request can separate such cases. <b>Future work:</b> labels from "
-         "final resolutions, a trained threat detector, and real institutional helpdesk tickets in Arabic "
-         "and English.</p>")
+         "final resolutions, a trained threat detector, a transformer classifier, and screenshots as "
+         "inputs.</p>")
 
 
 def page_live():
-    st.header("▶ Live demo — the full pipeline")
+    st.header("▶ Live demo: the full pipeline")
     st.caption("Enter a request and watch it pass through the three stages.")
     raw = example_input({
-        "iOS settings": "How do I turn off auto update on iOS 11 in Settings? 🙄 https://t.co/x1",
-        "Refund": "@AppleSupport I was charged twice for iCloud and need a refund",
-        "Hacked": "my apple id got hacked and someone changed my email",
+        "Scam email": ROUTED[0][0],
+        "Slow phone": ROUTED[1][0],
+        "Apple TV remote": ROUTED[2][0],
+        "Wi-Fi and Bluetooth": ROUTED[3][0],
         "Missed threat": "someone got into my iphone and made a purchase i never made",
     }, "lv", "Support request")
-    tau = st.slider("Threshold τ", 0.50, 0.99, 0.96, 0.01, key="lv_tau")
+    tau = st.slider("Threshold τ (τ* = 0.96)", 0.50, 0.99, TAU_STAR, 0.01, key="lv_tau")
     run = st.button("Run pipeline ▶", type="primary")
     flow_ph, log_ph = st.empty(), st.empty()
     flow_ph.markdown(flow_html(), unsafe_allow_html=True)
@@ -643,11 +631,11 @@ PAGES[st.session_state.step]()
 
 st.write("")
 c1, _, c2 = st.columns([1, 4, 1])
-c1.button("← Previous", on_click=move, args=(-1,), use_container_width=True)
-c2.button("Next →", on_click=move, args=(1,), use_container_width=True, type="primary")
+c1.button("← Previous", on_click=move, args=(-1,), width="stretch")
+c2.button("Next →", on_click=move, args=(1,), width="stretch", type="primary")
 
 md(f'''<div class="ftr">
-<div><b>{INFO["university"]}</b> · {INFO["department"]} · {INFO["program"]}</div>
+<div><b>{INFO["program"]}</b> · {INFO["university"]}</div>
 <div>{INFO["course"]}: {INFO["course_title"]} · Instructor: {INFO["instructor"]}</div>
 <div>{NAMES}</div>
 </div>''')
