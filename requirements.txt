@@ -1,0 +1,6 @@
+numpy
+streamlit
+pandas
+altair
+joblib
+scikit-learn
