@@ -38,9 +38,9 @@ st.set_page_config(page_title="Confidence-Based Triage of IT Support Requests",
 
 st.markdown("""<style>
 .stApp{background:#F5F7FA}
-.block-container{padding-top:1.2rem;max-width:1100px}
+.block-container{padding-top:4.5rem;max-width:1100px}
 .top{background:#fff;text-align:center;padding:16px 20px 10px;border:1px solid #DCE2EA;border-radius:14px 14px 0 0}
-.top img{height:110px}
+.top img{height:110px;display:block;margin:6px auto 0}
 .wm{color:#0B2A4A}.wm .ar{font-size:1.8rem;font-weight:700}.wm .en{letter-spacing:.14em;font-weight:700;font-size:.95rem}
 .dept{color:#0B2A4A;font-size:.92rem;margin-top:8px;font-weight:600}.dept .sep{color:#C9A24B;margin:0 6px}
 .hdr{background:linear-gradient(135deg,#0B2A4A,#17406B);color:#fff;padding:22px 20px;border-radius:0 0 14px 14px;border-bottom:5px solid #C9A24B;text-align:center;margin-bottom:10px}
@@ -235,7 +235,7 @@ def move(d):
 
 with st.sidebar:
     if LOGO.exists():
-        st.image(str(LOGO), width="stretch")
+        st.image(str(LOGO), width=300)
     st.markdown("### 🧭 Process steps")
     st.radio("Step", STEPS, key="step", label_visibility="collapsed")
     st.progress((STEPS.index(st.session_state.step) + 1) / len(STEPS))
