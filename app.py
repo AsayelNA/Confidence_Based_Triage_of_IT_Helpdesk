@@ -105,8 +105,18 @@ def pill(kind, text):
 NAMES = " · ".join(f"{n} ({i})" for n, i in INFO["students"])
 
 # ================= Header =================
-logo_html = '<div style="font-size:56px;line-height:1.2">🎫</div>'
+def route_icon(px):
+    return (f'<svg width="{px}" height="{px}" viewBox="0 0 140 140" role="img" aria-label="Triage icon" '
+            'style="display:block;margin:0 auto">'
+            '<rect width="140" height="140" rx="28" fill="#0B2A4A"/>'
+            '<path d="M28 70 H62" stroke="#fff" stroke-width="10" stroke-linecap="round" fill="none"/>'
+            '<path d="M62 70 C80 70 84 42 104 42" stroke="#2E9E6B" stroke-width="10" stroke-linecap="round" fill="none"/>'
+            '<path d="M62 70 C80 70 84 98 104 98" stroke="#E07B39" stroke-width="10" stroke-linecap="round" fill="none"/>'
+            '<circle cx="28" cy="70" r="11" fill="#C9A35B"/><circle cx="110" cy="42" r="10" fill="#2E9E6B"/>'
+            '<circle cx="110" cy="98" r="10" fill="#E07B39"/></svg>')
 
+
+logo_html = route_icon(84)
 md(f'''<div class="top">{logo_html}
 <div class="dept">{INFO["department"]}<span class="sep">|</span>{INFO["program"]}<span class="sep">|</span>{INFO["university"]}</div></div>
 <div class="hdr">
