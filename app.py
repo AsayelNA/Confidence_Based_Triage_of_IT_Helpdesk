@@ -241,7 +241,7 @@ def move(d):
 
 
 with st.sidebar:
-    md('<div style="font-size:44px;text-align:center">🎫</div>')
+    md(f'<div style="margin-bottom:8px">{route_icon(72)}</div>')
     st.markdown("### 🧭 Process steps")
     st.radio("Step", STEPS, key="step", label_visibility="collapsed")
     st.progress((STEPS.index(st.session_state.step) + 1) / len(STEPS))
