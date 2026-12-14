@@ -33,7 +33,7 @@ SUBTITLE = "A Selective Prediction Approach"
 TAU_STAR = 0.96
 
 st.set_page_config(page_title="Confidence-Based Triage of IT Support Requests",
-                   page_icon="🎫", layout="wide")
+                   page_icon=":material/call_split:", layout="wide")
 
 st.markdown("""<style>
 .stApp{background:#F5F7FA}
@@ -482,7 +482,16 @@ def page_classifier():
     chips = "".join(f'<span class="chip {"pos" if v > 0 else "neg"}">{H.escape(str(f))} {v:+.2f}</span>'
                     for f, v in feats) or \
         '<span class="note">No known words: only the intercept is used</span>'
+    md('<p style="margin:.6rem 0 .2rem"><b>What the tags are:</b> words and word pairs from this request that '
+       'M3 (our logistic regression model) learned in training. They are not labels; only M3 uses them.</p>')
     md(f"<div>{chips}</div>")
+    md('<p class="note" style="margin-top:.3rem"><b>The number on each tag</b> is how far that word moves the '
+       'decision: its TF-IDF score in this request × the weight M3 learned for it. Positive (green) pushes toward '
+       'self-service, negative (orange) toward staff. The 12 largest are shown.</p>')
+    st.latex(r"p(x) = \sigma\Big(b + \sum_{j} \text{tfidf}_j(x)\, w_j\Big), \qquad "
+             r"\sigma(z) = \frac{1}{1 + e^{-z}}")
+    md(f'<p class="note">b is M3\'s starting value (intercept, {M3["b"]:+.2f}); w<sub>j</sub> is the weight of word '
+       'j. Adding all contributions and passing the sum through σ gives a probability between 0 and 1.</p>')
     st.progress(min(max(p, 0.0), 1.0), text=f"p(x) = {p:.3f}  ({src})")
     m1 = "staff" if re.search(r"\b(account|charged|refund|broken|replace|repair)\b", clean) else "self-service"
     m3 = "self-service" if p >= 0.5 else "staff"
@@ -490,9 +499,9 @@ def page_classifier():
     md('<table class="t2"><tr><th>M0 Majority</th><th>M1 Keyword</th><th>M2 Product</th><th>M3 at p(x) ≥ 0.5</th></tr>'
        f'<tr><td>{pill("staff", "staff")}</td><td>{pill(k(m1), m1)}</td><td>{pill("staff", "staff")}</td>'
        f'<td>{pill(k(m3), m3)}</td></tr></table>')
-    md('<p class="note">🟢 pushes toward self-service · 🟠 pushes toward staff (the 12 largest shown). '
-       'Contribution = TF-IDF score × trained coefficient. M2 always gives staff because staff was the most '
-       'common outcome for every product in training.</p>')
+    md('<p class="note">M0 always says staff (the most common outcome). M1 says staff if the request has '
+       'account, charged, refund, broken, replace or repair. M2 always gives staff because staff was the most '
+       'common outcome for every product in training. Only M3 reads the words above.</p>')
 
 
 @st.cache_data
