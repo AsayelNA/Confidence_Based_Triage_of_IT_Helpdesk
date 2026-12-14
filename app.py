@@ -1,5 +1,3 @@
-
-
 #Asayil N. Alghamdi & Eman Swaid
 
 
@@ -117,6 +115,7 @@ def route_icon(px):
 
 
 logo_html = route_icon(84)
+
 md(f'''<div class="top">{logo_html}
 <div class="dept">{INFO["department"]}<span class="sep">|</span>{INFO["program"]}<span class="sep">|</span>{INFO["university"]}</div></div>
 <div class="hdr">
@@ -620,26 +619,60 @@ def page_results():
          "the decision.")
 
 
+LIVE_EXAMPLES = {
+    "Apple TV remote (self-service)": (ROUTED[2][0], "self-service"),
+    "Keyboard “i” bug (self-service)": ("can you please fix this “ i “problem", "self-service"),
+    "Battery heats up (staff)": ("there is some serius battery problem in ios11!! it heats up d battery as well !!", "staff"),
+    "Update wiped music (staff)": ("thanks @AppleSupport your updated wiped my music away.", "staff"),
+    "App Store won't open (model error)": ("hey my app store wont open plz fix", "staff"),
+    "Scam email (gate)": (ROUTED[0][0], "staff"),
+    "Type your own": ("", None),
+}
+
+
+def why_html(feats, p):
+    pos = [f for f in feats if f[1] > 0][:5]
+    neg = [f for f in feats if f[1] < 0][:5]
+    mx = max([abs(c) for _, c in feats] + [0.01])
+
+    def rows(items, col):
+        if not items:
+            return '<div class="note">none</div>'
+        out = ""
+        for w, c in items:
+            w = "@mention" if w == "user" else w
+            out += (f'<div style="display:flex;align-items:center;gap:8px;margin:3px 0">'
+                    f'<span class="tok" style="min-width:120px">{H.escape(w)}</span>'
+                    f'<div style="height:10px;width:{int(140 * abs(c) / mx)}px;background:{col};border-radius:3px"></div>'
+                    f'<span style="font-size:.85rem;color:{MUT}">{c:+.2f}</span></div>')
+        return out
+    return ('<div style="display:flex;gap:28px;flex-wrap:wrap">'
+            f'<div><b style="color:{SELF}">Pushed toward self-service</b>{rows(pos, SELF)}</div>'
+            f'<div><b style="color:{STAFF}">Pushed toward staff</b>{rows(neg, STAFF)}</div></div>'
+            f'<p class="note">Each number is the word\'s TF-IDF score × its trained M3 weight. They add up, with '
+            f'the starting point, to p(x) = {p:.3f}.</p>')
+
+
 def page_live():
     st.header("▶ Live demo: the full pipeline")
-    st.caption("Enter a request and watch it pass through the three stages.")
-    raw = example_input({
-        "Scam email": ROUTED[0][0],
-        "Slow phone": ROUTED[1][0],
-        "Apple TV remote": ROUTED[2][0],
-        "Wi-Fi and Bluetooth": ROUTED[3][0],
-        "Missed threat": "someone got into my iphone and made a purchase i never made",
-    }, "lv", "Support request")
-    tau = st.slider("Threshold τ (τ* = 0.96)", 0.50, 0.99, TAU_STAR, 0.01, key="lv_tau")
+    st.caption("Pick a real test request (its first-reply label is shown) or type your own, then run it "
+               "through the three stages.")
+    ex = st.selectbox("Example", list(LIVE_EXAMPLES), key="lv_ex")
+    default, truth = LIVE_EXAMPLES[ex]
+    raw = st.text_area("Support request", default, key=f"lv_{ex}", height=80)
+    tau = st.slider("Threshold τ (τ* = 0.96 from the paper)", 0.50, 0.99, TAU_STAR, 0.01, key="lv_tau")
     run = st.button("Run pipeline ▶", type="primary")
     flow_ph, log_ph = st.empty(), st.empty()
     flow_ph.markdown(flow_html(), unsafe_allow_html=True)
     if not run:
         log_ph.markdown('<div class="log">Press “Run pipeline”.</div>', unsafe_allow_html=True)
         return
+    if not raw.strip():
+        st.warning("Type a request first.")
+        return
     log = []
 
-    def step(active, line, kind="on", wait=0.8):
+    def step(active, line, kind="on", wait=0.5):
         flow_ph.markdown(flow_html(active, kind), unsafe_allow_html=True)
         log.append(line)
         log_ph.markdown('<div class="log">' + "<br>".join(log) + "</div>", unsafe_allow_html=True)
@@ -654,17 +687,40 @@ def page_live():
     if hits:
         step("gate", f"🛡️ Gate matched: <b>{', '.join(hits)}</b> → classifier skipped")
         step("staff", "👨‍💻 <b>Sent to IT staff</b> (does not depend on model confidence)", "staffon", 0)
+        if truth:
+            card("First-reply label", f"The agent's reply was {pill('staff', truth)}. Threats always go to staff.")
         return
     step("gate", "🛡️ Gate: no threat words → passes to classifier")
-    p, feats, _, src = score(raw)
-    words = ", ".join(H.escape(str(f)) for f, _ in feats)
-    step("clf", f"🧠 p(x) = <b>{p:.3f}</b> ({src})" + (f" from: {words}" if words else ""))
-    if p >= tau:
-        step("dec", f"⚖️ {p:.2f} ≥ τ = {tau:.2f}")
+    p, feats, _, _ = score(raw)
+    step("clf", f"🧠 M3 gives p(x) = <b>{p:.3f}</b>: the chance this request is self-serviceable")
+    sent_self = p >= tau
+    if sent_self:
+        step("dec", f"⚖️ {p:.3f} ≥ τ = {tau:.2f}: confident enough")
         step("self", "📘 <b>Self-service guidance sent to requester</b>", "selfon", 0)
     else:
-        step("dec", f"⚖️ {p:.2f} < τ = {tau:.2f}")
+        step("dec", f"⚖️ {p:.3f} < τ = {tau:.2f}: not confident enough")
         step("staff", "👨‍💻 <b>Stays with IT staff</b>, as today", "staffon", 0)
+
+    st.subheader("Why")
+    md(why_html(feats, p))
+    plain = "self-service" if p >= 0.5 else "staff"
+    final = "self-service" if sent_self else "staff"
+    rows = (f'<tr><td>Plain classifier (p ≥ 0.50)</td><td>{pill("self" if plain == "self-service" else "staff", plain)}</td></tr>'
+            f'<tr class="hl"><td>Selective decision (p ≥ τ = {tau:.2f})</td><td>{pill("self" if sent_self else "staff", final)}</td></tr>')
+    if truth:
+        rows += f'<tr><td>Agent\'s first reply</td><td>{pill("self" if truth == "self-service" else "staff", truth)}</td></tr>'
+    md(f'<table class="t2"><tr><th>Decision</th><th>Route</th></tr>{rows}</table>')
+    if truth:
+        if plain != truth and final == truth:
+            note = "The plain classifier would be wrong; the threshold caught it by sending the request to staff."
+        elif plain == truth and final != truth:
+            note = ("The plain classifier was right, but M3 was not confident enough for this τ, so the request "
+                    "stays with staff: safe, but no staff time saved. Lower τ to see it go to self-service.")
+        elif final == truth:
+            note = "The selective decision matches what the agent did."
+        else:
+            note = "The selective decision differs from what the agent did."
+        md(f'<p class="note">{note}</p>')
 
 
 PAGES = dict(zip(STEPS, [page_overview, page_data, page_preprocess, page_labels, page_gate,
